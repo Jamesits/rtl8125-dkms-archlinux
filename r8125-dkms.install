@@ -1,0 +1,30 @@
+_module=r8125
+_version=9.016.01
+
+_install_for_each_kernel() {
+    local kbuild kver
+    for kbuild in /usr/lib/modules/*/build; do
+        [ -e "$kbuild" ] || continue
+        kver=${kbuild%/build}
+        kver=${kver##*/}
+        dkms install -m "${_module}" -v "${_version}" -k "${kver}" || true
+    done
+}
+
+post_install() {
+    _install_for_each_kernel
+}
+
+pre_upgrade() {
+    pre_remove
+}
+
+post_upgrade() {
+    _install_for_each_kernel
+}
+
+pre_remove() {
+    dkms remove "${_module}/${_version}" --all 2>/dev/null \
+        || dkms remove "${_module}/${_version}" \
+        || true
+}

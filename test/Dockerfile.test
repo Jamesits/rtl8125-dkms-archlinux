@@ -1,0 +1,44 @@
+# Stage 1: build the package with makepkg
+FROM archlinux:latest AS build
+
+RUN pacman -Syu --noconfirm --needed base-devel sudo \
+    && useradd -m builder \
+    && echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
+
+RUN install -d -o builder -g builder /build
+WORKDIR /build
+COPY --chown=builder:builder . .
+
+USER builder
+RUN makepkg -f --noconfirm --nodeps --skipchecksums --skippgpcheck
+
+
+# Stage 2: install the built package + linux-headers + dkms, then verify
+FROM archlinux:latest AS verify
+
+RUN pacman -Syu --noconfirm --needed linux-headers dkms
+
+COPY --from=build /build/r8125-dkms-*.pkg.tar.zst /tmp/
+
+RUN pacman -U --noconfirm /tmp/r8125-dkms-*.pkg.tar.zst
+
+# Verification: a .ko (or .ko.zst) must exist under the kernel's
+# DKMS updates directory for the kernel whose headers are installed.
+RUN set -eu; \
+    kver=$(basename "$(ls -d /usr/lib/modules/*/build | head -n1 | xargs dirname)"); \
+    echo "checking kernel: ${kver}"; \
+    found=$(find "/usr/lib/modules/${kver}/updates/dkms" -maxdepth 1 \
+        \( -name 'r8125.ko' -o -name 'r8125.ko.zst' -o -name 'r8125.ko.xz' \) \
+        -print 2>/dev/null || true); \
+    if [ -z "$found" ]; then \
+        echo '=== DKMS status ==='; dkms status || true; \
+        echo '=== build tree ==='; ls -la "/var/lib/dkms/r8125/9.016.01/build" || true; \
+        echo '=== make.log ==='; \
+        cat "/var/lib/dkms/r8125/9.016.01/build/make.log" 2>/dev/null \
+            || find /var/lib/dkms/r8125 -name make.log -exec cat {} \; ; \
+        exit 1; \
+    fi; \
+    echo "$found"; \
+    echo "OK: r8125 kernel module installed for ${kver}"; \
+    grep -qx 'blacklist r8169' /etc/modprobe.d/r8125-dkms.conf; \
+    echo "OK: /etc/modprobe.d/r8125-dkms.conf contains 'blacklist r8169'"
